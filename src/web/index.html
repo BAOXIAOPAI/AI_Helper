@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>AI Helper · 源码问答原型</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <header class="page-header">
+      <h1 data-i18n="page.heading">AI Helper 源码问答</h1>
+      <p class="tagline" data-i18n="page.tagline">
+        贴出 GitHub 仓库链接，用大白话提问。助手只读检索对应版本的文档与源码，给出可以照着做的步骤和依据。
+      </p>
+      <p class="badge" id="stage-badge">验证阶段原型 · 只读</p>
+    </header>
+
+    <main>
+      <details class="card settings" id="settings-panel">
+        <summary>
+          <span data-i18n="settings.summary">模型与密钥设置</span>
+          <span class="settings-status" id="settings-status"></span>
+        </summary>
+
+        <p class="help" id="settings-source"></p>
+        <p class="help security-note" data-i18n="settings.securityNote">只读 · 本地回环 127.0.0.1 · 密钥不进入回答</p>
+
+        <div class="field">
+          <span class="label" data-i18n="settings.presetLabel">供应商快捷填入</span>
+          <div class="presets" id="presets"></div>
+        </div>
+
+        <label class="field">
+          <span class="label" data-i18n="settings.apiBaseLabel">API Base</span>
+          <input id="cfg-api-base" type="text" autocomplete="off" spellcheck="false" />
+          <span class="help" data-i18n="settings.apiBaseHelp">OpenAI 兼容接口地址，会自动补 /chat/completions。</span>
+        </label>
+
+        <label class="field">
+          <span class="label" data-i18n="settings.apiKeyLabel">API Key</span>
+          <input id="cfg-api-key" type="password" autocomplete="new-password" spellcheck="false" />
+          <span class="help" data-i18n="settings.apiKeyHelp">
+            密码框不会回显旧密钥。保存后存入本机钥匙串；钥匙串不可用时只保留在当前服务进程内存，不落盘、不写 .env、不写浏览器。
+          </span>
+        </label>
+
+        <label class="field">
+          <span class="label" data-i18n="settings.modelLabel">Model</span>
+          <input id="cfg-model" type="text" autocomplete="off" spellcheck="false" />
+          <span class="help" data-i18n="settings.modelHelp">需要支持 function / tool calling 的模型名。</span>
+        </label>
+
+        <div class="actions">
+          <button id="cfg-save" type="button" data-i18n="settings.save">保存设置</button>
+          <button id="cfg-reset" type="button" class="secondary" data-i18n="settings.reset">重置为环境默认</button>
+          <span class="status" id="cfg-status" role="status" aria-live="polite"></span>
+        </div>
+        <ul class="settings-notes" id="cfg-notes" hidden></ul>
+      </details>
+
+      <form id="ask-form" autocomplete="off">
+        <label class="field">
+          <span class="label" data-i18n="form.repoLabel">仓库</span>
+          <input id="repo" name="repo" type="text" required />
+          <span class="help" data-i18n="form.repoHelp">支持 GitHub 仓库根链接，或本机已检出的仓库目录。</span>
+        </label>
+
+        <div class="field quick-repos" id="quick-repos-field" hidden>
+          <span class="label" data-i18n="form.quickReposLabel"></span>
+          <div class="chips" id="quick-repos"></div>
+        </div>
+
+        <div class="row">
+          <label class="field">
+            <span class="label" data-i18n="form.refLabel">版本 / ref（可选）</span>
+            <input id="ref" name="ref" type="text" />
+            <span class="help" data-i18n="form.refHelp"></span>
+          </label>
+
+          <fieldset class="field mode">
+            <legend class="label" data-i18n="form.modeLegend">检索范围</legend>
+            <label class="radio">
+              <input type="radio" name="mode" value="docs-and-source" checked />
+              <span data-i18n="form.modeSource">文档 + 源码</span>
+            </label>
+            <label class="radio">
+              <input type="radio" name="mode" value="docs-only" />
+              <span data-i18n="form.modeDocs">仅文档</span>
+            </label>
+          </fieldset>
+        </div>
+
+        <label class="field">
+          <span class="label" data-i18n="form.questionLabel">问题</span>
+          <textarea id="question" name="question" rows="4" required></textarea>
+          <span class="help" data-i18n="form.questionHelp"></span>
+        </label>
+
+        <div class="field">
+          <span class="label" data-i18n="form.examplesLabel"></span>
+          <div class="chips" id="example-questions"></div>
+        </div>
+
+        <div class="actions">
+          <button id="submit" type="submit" data-i18n="form.submit">提问</button>
+          <button id="stop" type="button" class="secondary" hidden data-i18n="form.stop">停止回答</button>
+          <button id="redact-question" type="button" class="secondary" data-i18n="form.redactCheck"></button>
+          <span class="status" id="status" role="status" aria-live="polite"></span>
+        </div>
+        <p class="redact-notice" id="question-redact-notice" role="status" aria-live="polite" hidden></p>
+      </form>
+
+      <section class="card progress" id="progress" hidden>
+        <h2 data-i18n="progress.heading">检索进度</h2>
+        <div class="progress-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" id="progress-bar">
+          <div class="progress-fill" id="progress-fill"></div>
+        </div>
+        <p class="progress-current" id="progress-current" role="status" aria-live="polite"></p>
+        <ol class="progress-log" id="progress-log"></ol>
+      </section>
+
+      <section id="error" class="card error" hidden>
+        <h2 data-i18n="error.heading">这次没答出来</h2>
+        <p id="error-code" class="code"></p>
+        <p id="error-message"></p>
+      </section>
+
+      <section id="result" hidden>
+        <div class="card meta" id="meta"></div>
+        <div id="warnings"></div>
+        <div id="sections"></div>
+
+        <section class="card" id="citations-card" hidden>
+          <h2 data-i18n="result.citationsTitle">源码与文档引用</h2>
+          <p class="help" data-i18n="result.citationsHelp">以下引用已在仓库内核实（文件存在、行号在范围内）。</p>
+          <ul id="citations"></ul>
+          <div id="unverified" hidden>
+            <h3 data-i18n="result.unverifiedTitle">无法核实的引用</h3>
+            <ul id="unverified-list"></ul>
+          </div>
+        </section>
+
+        <details class="card" id="trace-card">
+          <summary data-i18n="result.traceSummary">本次查阅了哪些文件 / 工具轨迹</summary>
+          <div id="trace"></div>
+        </details>
+      </section>
+
+      <section class="card followup" id="followup" hidden>
+        <h2 data-i18n="followUp.heading"></h2>
+        <p class="help" data-i18n="followUp.help"></p>
+        <ol class="turns" id="turns"></ol>
+        <p class="help" id="followup-limit"></p>
+        <label class="field">
+          <span class="label" data-i18n="followUp.inputLabel"></span>
+          <textarea id="followup-input" rows="3"></textarea>
+        </label>
+        <div class="actions">
+          <button id="followup-submit" type="button" data-i18n="followUp.submit"></button>
+          <button id="followup-redact" type="button" class="secondary" data-i18n="form.redactCheck"></button>
+          <button id="followup-new" type="button" class="secondary" data-i18n="followUp.newTopic"></button>
+        </div>
+        <p class="redact-notice" id="followup-redact-notice" role="status" aria-live="polite" hidden></p>
+      </section>
+
+      <details class="card history" id="history-panel">
+        <summary>
+          <span data-i18n="history.summary"></span>
+          <span class="settings-status" id="history-status"></span>
+        </summary>
+        <p class="help" data-i18n="history.help"></p>
+        <p class="help" data-i18n="history.readOnlyNote"></p>
+        <div class="actions">
+          <button id="history-refresh" type="button" class="secondary" data-i18n="history.refresh"></button>
+        </div>
+        <ul class="history-list" id="history-list"></ul>
+      </details>
+
+      <section class="card history-view" id="history-view" hidden>
+        <h2 data-i18n="result.historyTitle"></h2>
+        <p class="code" id="history-view-id"></p>
+        <div class="card meta" id="history-meta"></div>
+        <div id="history-warnings"></div>
+        <div id="history-sections"></div>
+
+        <section class="card" id="history-citations-card" hidden>
+          <h2 data-i18n="result.citationsTitle">源码与文档引用</h2>
+          <p class="help" data-i18n="result.citationsHelp">以下引用已在仓库内核实（文件存在、行号在范围内）。</p>
+          <ul id="history-citations"></ul>
+          <div id="history-unverified" hidden>
+            <h3 data-i18n="result.unverifiedTitle">无法核实的引用</h3>
+            <ul id="history-unverified-list"></ul>
+          </div>
+        </section>
+
+        <details class="card" id="history-trace-card">
+          <summary data-i18n="result.traceSummary">本次查阅了哪些文件 / 工具轨迹</summary>
+          <div id="history-trace"></div>
+        </details>
+      </section>
+    </main>
+
+    <footer>
+      <p data-i18n="footer.body">
+        本页面只在本机 127.0.0.1 提供服务。助手只读取仓库内容，不修改目标软件，也不执行其中的代码。密钥由环境变量 / .env 或本机钥匙串提供，不会进入回答或浏览器。
+      </p>
+    </footer>
+
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>
