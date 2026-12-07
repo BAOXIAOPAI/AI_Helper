@@ -1,0 +1,12 @@
+{
+  "display_name": "AI Helper · 连接排查（实验版）",
+  "loading_order": 100,
+  "requires": [],
+  "optional": [],
+  "js": "index.js",
+  "css": "style.css",
+  "author": "AI Helper contributors",
+  "version": "0.0.1",
+  "auto_update": false,
+  "minimum_client_version": "1.19.0"
+}

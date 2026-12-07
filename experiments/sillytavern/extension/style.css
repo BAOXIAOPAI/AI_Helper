@@ -1,0 +1,18 @@
+#ai-helper-toggle {
+    position: fixed; right: 16px; bottom: 18px; z-index: 10010;
+    padding: 9px 14px; border: 1px solid #729bba; border-radius: 9px;
+    color: #eff7ff; background: #193044; cursor: pointer;
+}
+#ai-helper-panel {
+    position: fixed; right: 16px; bottom: 66px; z-index: 10010;
+    width: min(440px, calc(100vw - 32px)); max-height: 75vh; overflow: auto;
+    background: #17232f; color: #eff7ff; border: 1px solid #729bba;
+    border-radius: 12px; padding: 18px; box-shadow: 0 8px 32px #0008;
+    font: 14px/1.6 system-ui, sans-serif;
+}
+#ai-helper-panel[hidden] { display: none; }
+#ai-helper-panel header, .ai-helper-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+#ai-helper-panel header { justify-content: space-between; }
+#ai-helper-panel button { background: #29475c; color: #fff; border: 1px solid #7090a6; border-radius: 6px; padding: 5px 10px; cursor: pointer; }
+#ai-helper-panel button:disabled { opacity: .45; cursor: default; }
+#ai-helper-panel pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 monospace; background: #101b25; padding: 10px; }
