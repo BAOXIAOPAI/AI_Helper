@@ -1,0 +1,60 @@
+{
+  "name": "ai-helper-desktop",
+  "version": "0.0.1",
+  "private": true,
+  "description": "AI Helper read-only desktop workbench",
+  "author": "AI Helper contributors",
+  "type": "module",
+  "main": "desktop/main.mjs",
+  "scripts": {
+    "dev": "electron main.mjs",
+    "pack": "electron-builder --dir --mac -c.mac.identity=null"
+  },
+  "devDependencies": {
+    "electron": "45.6.1",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "local.ai-helper.desktop",
+    "productName": "AI Helper",
+    "directories": {
+      "output": "dist"
+    },
+    "asar": true,
+    "npmRebuild": false,
+    "files": [
+      {
+        "from": ".",
+        "to": ".",
+        "filter": [
+          "package.json"
+        ]
+      },
+      {
+        "from": ".",
+        "to": "desktop",
+        "filter": [
+          "main.mjs",
+          "preload.cjs",
+          "security.mjs"
+        ]
+      },
+      {
+        "from": "../src",
+        "to": "src",
+        "filter": [
+          "server.mjs",
+          "qa.mjs",
+          "repo.mjs",
+          "tools.mjs",
+          "config-store.mjs",
+          "web/**/*"
+        ]
+      }
+    ],
+    "mac": {
+      "category": "public.app-category.developer-tools",
+      "identity": null
+    }
+  }
+}

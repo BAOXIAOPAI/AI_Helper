@@ -1,6 +1,6 @@
-// 前端只做四件事：收集输入、调用 /api/ask/stream 并渲染实时进度、
-// 把返回的结构化结果渲染出来、管理本机 BYOK 配置。
-// 另外提供三项新手向能力：纯前端粘贴脱敏、多轮追问、本机历史归档只读回看。
+// 双栏工作台前端：收集输入、调用 /api/ask/stream 并渲染实时进度、渲染结构化结果、
+// 管理本机 BYOK 配置；另提供纯前端粘贴脱敏、多轮追问、本机历史归档只读回看。
+// 桌面端多一个 window.aiHelperDesktop 桥（选文件夹、外链走系统浏览器）；浏览器里没有它。
 //
 // 安全约定：
 // - 回答正文、追问记录、历史归档一律用 createElement / textContent 渲染（或 renderMarkdown，
@@ -8,7 +8,7 @@
 // - 页面从不保存或回显明文密钥；用户粘贴的疑似密钥在浏览器里就地脱敏后才提交。
 import { t, tGroup } from './i18n.js';
 import { redactUserInput } from './redact.js';
-import { renderMarkdown } from './markdown.js';
+import { renderMarkdown, isSafeLinkUrl } from './markdown.js';
 
 const form = document.getElementById('ask-form');
 const submitButton = document.getElementById('submit');
@@ -17,15 +17,6 @@ const statusEl = document.getElementById('status');
 const errorSection = document.getElementById('error');
 const errorCode = document.getElementById('error-code');
 const errorMessage = document.getElementById('error-message');
-const resultSection = document.getElementById('result');
-const metaEl = document.getElementById('meta');
-const warningsEl = document.getElementById('warnings');
-const sectionsEl = document.getElementById('sections');
-const citationsCard = document.getElementById('citations-card');
-const citationsEl = document.getElementById('citations');
-const unverifiedWrap = document.getElementById('unverified');
-const unverifiedList = document.getElementById('unverified-list');
-const traceEl = document.getElementById('trace');
 
 const progressSection = document.getElementById('progress');
 const progressBar = document.getElementById('progress-bar');
@@ -57,13 +48,16 @@ const questionRedactNotice = document.getElementById('question-redact-notice');
 const followUpSection = document.getElementById('followup');
 const turnsEl = document.getElementById('turns');
 const followUpLimit = document.getElementById('followup-limit');
-const followUpInput = document.getElementById('followup-input');
-const followUpSubmit = document.getElementById('followup-submit');
-const followUpRedact = document.getElementById('followup-redact');
-const followUpNew = document.getElementById('followup-new');
-const followUpRedactNotice = document.getElementById('followup-redact-notice');
+const desktop = window.aiHelperDesktop?.isDesktop ? window.aiHelperDesktop : null;
+const emptyState = document.getElementById('empty-state');
+const currentQuestion = document.getElementById('current-question');
+const newQuestion = document.getElementById('new-question');
+const pickFolder = document.getElementById('pick-folder');
+const scrollArea = document.getElementById('conversation-scroll');
+const sidebarToggle = document.getElementById('toggle-sidebar');
+const sidebarBackdrop = document.getElementById('sidebar-backdrop');
+let archiveRequest = 0;
 
-const historyPanel = document.getElementById('history-panel');
 const historyStatus = document.getElementById('history-status');
 const historyRefresh = document.getElementById('history-refresh');
 const historyList = document.getElementById('history-list');
@@ -115,20 +109,19 @@ function renderMarkdownInto(container, text) {
 }
 
 // ---------- 结果渲染 ----------
-// 实时回答与历史回看共用同一套渲染：目标容器作为参数传入，互不干扰。
+// 历史回看与已完成轮次共用同一套渲染：目标容器作为参数传入，互不干扰。
 
-/** 目标容器集合：实时结果区与历史回看区各一份。 */
-function resultTargets(target) {
-  const history = target === 'history';
+/** 历史回看区的目标容器。 */
+function historyTargets() {
   return {
-    meta: history ? historyMeta : metaEl,
-    warnings: history ? historyWarnings : warningsEl,
-    sections: history ? historySections : sectionsEl,
-    citationsCard: history ? historyCitationsCard : citationsCard,
-    citations: history ? historyCitations : citationsEl,
-    unverifiedWrap: history ? historyUnverified : unverifiedWrap,
-    unverifiedList: history ? historyUnverifiedList : unverifiedList,
-    trace: history ? historyTrace : traceEl,
+    meta: historyMeta,
+    warnings: historyWarnings,
+    sections: historySections,
+    citationsCard: historyCitationsCard,
+    citations: historyCitations,
+    unverifiedWrap: historyUnverified,
+    unverifiedList: historyUnverifiedList,
+    trace: historyTrace,
   };
 }
 
@@ -226,9 +219,12 @@ function renderCitations(result, nodes) {
   for (const citation of citations) {
     const item = el('li');
     item.appendChild(el('code', null, `${citation.path}${formatRange(citation)}`));
-    if (citation.url) {
+    if (isSafeLinkUrl(citation.url)) {
       item.appendChild(document.createTextNode(' '));
-      const link = el('a', null, t('result.citationLink'));
+      const start = citation.startLine ?? 1;
+      const end = citation.endLine ? `–L${citation.endLine}` : '';
+      const link = el('a', 'citation-badge', `#L${start}${end}`);
+      link.title = t('result.citationLink');
       link.href = citation.url;
       link.rel = 'noreferrer noopener';
       link.target = '_blank';
@@ -313,17 +309,6 @@ function showError(error) {
   errorSection.hidden = false;
   errorCode.textContent = error.code ? t('error.codeLabel', { code: error.code }) : '';
   errorMessage.textContent = error.message ?? String(error);
-}
-
-function showResult(result) {
-  resultSection.hidden = false;
-  const nodes = resultTargets('live');
-  nodes.warnings.replaceChildren();
-  renderMeta(result, nodes);
-  renderWarnings(result, nodes);
-  renderSections(result, nodes);
-  renderCitations(result, nodes);
-  renderTrace(result, nodes);
 }
 
 // ---------- 实时进度渲染 ----------
@@ -440,6 +425,9 @@ function setRunning(running) {
   stopButton.hidden = !running;
   stopButton.disabled = false;
   stopButton.textContent = t('form.stop');
+  for (const node of document.querySelectorAll('#repo, #ref, input[name="mode"], #new-question, #pick-folder, .history-open, #quick-repos button')) {
+    node.disabled = running;
+  }
 }
 
 /**
@@ -522,7 +510,6 @@ async function askStream(payload, onResult = () => {}) {
         renderProgressEvent(data);
       } else if (event === 'result') {
         gotResult = true;
-        showResult(data.result);
         setStatus(t('status.done'));
         onResult(data.result);
       } else if (event === 'error') {
@@ -545,140 +532,126 @@ async function askStream(payload, onResult = () => {}) {
     clearInterval(ticker);
     activeController = null;
     setRunning(false);
+    if (progressFill.style.width === '100%') progressSection.hidden = true;
+    scrollArea.scrollTop = scrollArea.scrollHeight;
   }
 }
 
 // ---------- 多轮追问 ----------
 
-/** 当前会话的轮次：[{ question, answer }]，追问时整体提交给服务端。 */
 let conversation = [];
-/** 追问沿用首轮的仓库与检索范围，不再从输入框重读（用户可能已经改过）。 */
 let conversationContext = null;
 
 function renderTurns() {
   turnsEl.replaceChildren();
-  followUpLimit.textContent = t('followUp.limit', { max: MAX_HISTORY_TURNS });
-  if (conversation.length === 0) {
-    turnsEl.appendChild(el('li', 'turn-empty', t('followUp.empty')));
-    return;
-  }
+  followUpLimit.textContent = `${t('followUp.limit', { max: MAX_HISTORY_TURNS })} ${t('workbench.contextLocked')}`;
+  followUpLimit.hidden = conversation.length === 0;
   conversation.forEach((turn, index) => {
     const item = el('li', 'turn');
     item.appendChild(el('span', 'turn-label', t('followUp.turnLabel', { n: index + 1 })));
-
-    const you = el('div', 'turn-question');
-    you.appendChild(el('strong', null, `${t('followUp.youLabel')}：`));
-    you.appendChild(document.createTextNode(turn.question));
-    item.appendChild(you);
-
-    const assistant = el('div', 'turn-answer');
-    assistant.appendChild(el('strong', null, `${t('followUp.assistantLabel')}：`));
-    // 时间线里只放摘要：完整三段式回答在上面的结果区。
-    const summary = el('span', 'turn-summary', turn.answer.replace(/\s+/g, ' ').slice(0, 160));
-    assistant.appendChild(summary);
-    item.appendChild(assistant);
+    item.appendChild(el('div', 'question-bubble', turn.question));
+    const metadata = el('details', 'card');
+    metadata.appendChild(el('summary', null, t('workbench.answerDetails')));
+    const nodes = {
+      meta: el('div', 'meta'), warnings: el('div'), sections: el('div'),
+      citationsCard: el('section', 'card'), citations: el('ul', 'citations'),
+      unverifiedWrap: el('div'), unverifiedList: el('ul'), trace: el('div'),
+    };
+    metadata.appendChild(nodes.meta);
+    nodes.citationsCard.appendChild(el('h2', null, t('result.citationsTitle')));
+    nodes.citationsCard.appendChild(nodes.citations);
+    nodes.unverifiedWrap.appendChild(el('h3', null, t('result.unverifiedTitle')));
+    nodes.unverifiedWrap.appendChild(nodes.unverifiedList);
+    nodes.citationsCard.appendChild(nodes.unverifiedWrap);
+    const trace = el('details', 'card');
+    trace.appendChild(el('summary', null, t('result.traceSummary')));
+    trace.appendChild(nodes.trace);
+    renderMeta(turn.result, nodes);
+    renderWarnings(turn.result, nodes);
+    renderSections(turn.result, nodes);
+    renderCitations(turn.result, nodes);
+    renderTrace(turn.result, nodes);
+    item.append(metadata, nodes.warnings, nodes.sections, nodes.citationsCard, trace);
     turnsEl.appendChild(item);
   });
 }
 
-/** 提交给服务端的 history：只带最近 MAX_HISTORY_TURNS 轮。 */
 function historyPayload() {
-  return conversation.slice(-MAX_HISTORY_TURNS).map((turn) => ({
-    question: turn.question,
-    answer: turn.answer,
-  }));
+  return conversation.slice(-MAX_HISTORY_TURNS).map(({ question, answer }) => ({ question, answer }));
 }
 
-/** 追加一轮问答；只记成功的结果，失败的那一轮不进上下文。 */
 function recordTurn(question, result) {
   const answer = typeof result?.answer === 'string' ? result.answer.trim() : '';
   if (!answer) return;
-  conversation.push({ question, answer });
+  conversation.push({ question, answer, result });
   renderTurns();
   followUpSection.hidden = false;
+  currentQuestion.hidden = true;
+  submitButton.textContent = t('followUp.submit');
+  questionInput.placeholder = t('followUp.placeholder');
+  void loadHistory();
+  void loadQuickRepos();
 }
 
 function resetConversation() {
+  const hadContext = conversation.length > 0;
+  archiveRequest += 1;
   conversation = [];
   conversationContext = null;
   renderTurns();
+  followUpSection.hidden = true;
+  historyView.hidden = true;
+  progressSection.hidden = true;
+  errorSection.hidden = true;
+  currentQuestion.hidden = true;
+  form.hidden = false;
+  emptyState.hidden = false;
+  questionInput.value = '';
+  questionInput.placeholder = t('form.questionPlaceholder');
+  submitButton.textContent = t('form.submit');
+  hideRedactNotice(questionRedactNotice);
+  setStatus(hadContext ? t('status.newTopic') : t('progress.idle'));
 }
+
+newQuestion.addEventListener('click', () => {
+  if (activeController) return;
+  resetConversation();
+  closeSidebar();
+  questionInput.focus();
+});
 
 form.addEventListener('submit', async (event) => {
   event.preventDefault();
-  errorSection.hidden = true;
-  resultSection.hidden = true;
-  warningsEl.replaceChildren();
-
+  if (activeController || form.hidden) return;
   const formData = new FormData(form);
-  const payload = {
-    repo: String(formData.get('repo') ?? '').trim(),
-    ref: String(formData.get('ref') ?? '').trim() || null,
+  const context = {
+    repo: repoInput.value.trim(),
+    ref: refInput.value.trim() || null,
     mode: String(formData.get('mode') ?? 'docs-and-source'),
-    question: String(formData.get('question') ?? '').trim(),
   };
-  if (!payload.repo || !payload.question) {
-    showError({ code: 'MISSING_INPUT', message: t('error.missingInput') });
+  if (conversationContext && (context.repo !== conversationContext.repo || context.ref !== conversationContext.ref || context.mode !== conversationContext.mode)) {
+    showError({ code: 'CONTEXT_CHANGED', message: t('workbench.contextLocked') });
     return;
   }
-  // 提问正文在离开浏览器前脱敏；替换后的文本才是发给服务端的内容。
-  const redacted = redactUserInput(payload.question);
-  if (redacted.count > 0) {
-    payload.question = redacted.text;
-    questionInput.value = redacted.text;
-    showRedactNotice(questionRedactNotice, redacted);
-  } else {
-    hideRedactNotice(questionRedactNotice);
-  }
-  // 主表单发起的是新话题：清掉上一段追问上下文。
-  resetConversation();
-  conversationContext = { repo: payload.repo, ref: payload.ref, mode: payload.mode };
-  const asked = payload.question;
-  await askStream(payload, (result) => recordTurn(asked, result));
-});
-
-followUpSubmit.addEventListener('click', async () => {
-  if (activeController) return;
-  const question = followUpInput.value.trim();
-  if (!question) {
-    showError({ code: 'MISSING_INPUT', message: t('error.missingInput') });
-    return;
-  }
-  if (!conversationContext) {
+  const redacted = redactUserInput(questionInput.value.trim());
+  if (!context.repo || !redacted.text) {
     showError({ code: 'MISSING_INPUT', message: t('error.missingInput') });
     return;
   }
   errorSection.hidden = true;
-  const redacted = redactUserInput(question);
-  if (redacted.count > 0) {
-    followUpInput.value = redacted.text;
-    showRedactNotice(followUpRedactNotice, redacted);
-  } else {
-    hideRedactNotice(followUpRedactNotice);
-  }
-  const asked = redacted.text;
-  followUpInput.value = '';
-  const payload = {
-    repo: conversationContext.repo,
-    ref: conversationContext.ref,
-    mode: conversationContext.mode,
-    question: asked,
-    history: historyPayload(),
-  };
-  setStatus(t('status.followUpRunning'));
+  emptyState.hidden = true;
+  historyView.hidden = true;
+  if (redacted.count > 0) showRedactNotice(questionRedactNotice, redacted);
+  else hideRedactNotice(questionRedactNotice);
+  questionInput.value = redacted.text;
+  conversationContext = context;
+  currentQuestion.textContent = redacted.text;
+  currentQuestion.hidden = false;
+  const payload = { ...context, question: redacted.text, history: historyPayload(), save: document.getElementById('save-run').checked };
   await askStream(payload, (result) => {
-    recordTurn(asked, result);
-    setStatus(t('status.followUpDone'));
+    recordTurn(redacted.text, result);
+    questionInput.value = '';
   });
-});
-
-followUpNew.addEventListener('click', () => {
-  resetConversation();
-  followUpInput.value = '';
-  hideRedactNotice(followUpRedactNotice);
-  resultSection.hidden = true;
-  errorSection.hidden = true;
-  setStatus(t('status.newTopic'));
 });
 
 stopButton.addEventListener('click', () => {
@@ -739,15 +712,9 @@ function runRedactCheck(input, notice, { manual }) {
 redactQuestionButton.addEventListener('click', () =>
   runRedactCheck(questionInput, questionRedactNotice, { manual: true }),
 );
-followUpRedact.addEventListener('click', () =>
-  runRedactCheck(followUpInput, followUpRedactNotice, { manual: true }),
-);
 // 粘贴即脱敏：用户不必记得先点按钮。
 questionInput.addEventListener('paste', () => {
   setTimeout(() => runRedactCheck(questionInput, questionRedactNotice, { manual: false }), 0);
-});
-followUpInput.addEventListener('paste', () => {
-  setTimeout(() => runRedactCheck(followUpInput, followUpRedactNotice, { manual: false }), 0);
 });
 
 // ---------- 本机快捷仓库与示例问题 ----------
@@ -773,10 +740,11 @@ async function loadQuickRepos() {
       chip.type = 'button';
       chip.textContent = repo.label ?? repo.repo;
       chip.title = t('form.quickRepoApply', { label: repo.label ?? repo.repo });
-      chip.appendChild(
-        el('span', 'chip-kind', t(repo.kind === 'lab' ? 'form.quickRepoLab' : 'form.quickRepoCached')),
-      );
+      chip.appendChild(el('span', 'chip-kind', t('form.quickRepoCached', { kind: repo.kind })));
+      chip.disabled = Boolean(activeController);
       chip.addEventListener('click', () => {
+        resetConversation();
+        closeSidebar();
         repoInput.value = repo.repo ?? '';
         refInput.value = repo.ref ?? '';
         // 填完直接聚焦问题框：新手接下来只需要写问题。
@@ -829,6 +797,7 @@ async function loadHistory() {
       const item = el('li', 'history-item');
       const button = el('button', 'secondary history-open');
       button.type = 'button';
+      button.disabled = Boolean(activeController);
       button.textContent = t('history.itemTitle', { question: run.question });
       button.addEventListener('click', () => void openHistoryRun(run.id));
       item.appendChild(button);
@@ -852,18 +821,33 @@ async function loadHistory() {
 }
 
 async function openHistoryRun(id) {
+  if (activeController) return;
+  resetConversation();
+  closeSidebar();
+  const request = ++archiveRequest;
+  form.hidden = true;
+  emptyState.hidden = true;
   historyView.hidden = false;
+  historyMeta.replaceChildren();
+  historyWarnings.replaceChildren();
+  historySections.replaceChildren();
+  historyCitationsCard.hidden = true;
+  historyTrace.replaceChildren();
+  document.getElementById('history-question').textContent = '';
+  scrollArea.scrollTop = 0;
   historyViewId.textContent = t('history.loadedId', { id });
   try {
     const response = await fetch(`/api/runs/${encodeURIComponent(id)}`);
     const body = await response.json().catch(() => null);
+    if (request !== archiveRequest) return;
     if (!response.ok || !body?.ok) {
       historySections.replaceChildren(
         el('div', 'warning', t('history.openFailed', { message: body?.error?.message ?? response.status })),
       );
       return;
     }
-    const nodes = resultTargets('history');
+    document.getElementById('history-question').textContent = body.run.question ?? '';
+    const nodes = historyTargets();
     nodes.warnings.replaceChildren();
     renderMeta(body.run, nodes);
     renderWarnings(body.run, nodes);
@@ -872,18 +856,14 @@ async function openHistoryRun(id) {
     renderTrace(body.run, nodes);
     historyView.scrollIntoView?.({ block: 'start' });
   } catch (err) {
+    if (request !== archiveRequest) return;
     historySections.replaceChildren(el('div', 'warning', t('history.openFailed', { message: err.message })));
   }
 }
 
 historyRefresh.addEventListener('click', () => void loadHistory());
-historyPanel.addEventListener('toggle', () => {
-  if (historyPanel.open) void loadHistory();
-});
 
 // ---------- 本机 BYOK 配置 ----------
-
-let currentConfig = null;
 
 function renderPresets(presets) {
   presetsEl.replaceChildren();
@@ -906,11 +886,14 @@ function renderPresets(presets) {
 }
 
 function renderConfigView(view) {
-  currentConfig = view;
   const parts = [];
   parts.push(view.model ? t('settings.statusConfigured', { model: view.model }) : t('settings.statusNotConfigured'));
   parts.push(view.hasApiKey ? t('settings.statusKeyPresent', { masked: view.maskedApiKey ?? '***' }) : t('settings.statusKeyMissing'));
-  settingsStatus.textContent = ` · ${parts.join(' · ')}`;
+  settingsStatus.textContent = parts.join(' · ');
+  const configured = Boolean(view.model && view.hasApiKey);
+  document.getElementById('model-status').textContent = configured ? view.model : t('workbench.notReady');
+  document.getElementById('settings-dot').classList.toggle('configured', configured);
+  document.getElementById('onboarding').hidden = configured;
 
   const sourceKey = `settings.statusSource.${view.storageMode}`;
   settingsSource.textContent = t(sourceKey) === sourceKey ? '' : t(sourceKey);
@@ -949,7 +932,7 @@ async function loadConfig() {
       renderConfigView(body.config);
       if (!body.config.hasApiKey || !body.config.model) {
         setStatus(t('status.notConfigured'));
-        settingsPanel.open = true;
+        document.getElementById('onboarding').hidden = false;
       }
       return;
     }
@@ -1018,6 +1001,62 @@ async function resetConfig() {
 cfgSave.addEventListener('click', saveConfig);
 cfgReset.addEventListener('click', resetConfig);
 
+function closeSidebar() {
+  document.body.classList.remove('sidebar-open');
+  sidebarToggle.setAttribute('aria-expanded', 'false');
+  sidebarBackdrop.hidden = true;
+}
+
+sidebarToggle.addEventListener('click', () => {
+  const open = document.body.classList.toggle('sidebar-open');
+  sidebarToggle.setAttribute('aria-expanded', String(open));
+  sidebarBackdrop.hidden = !open;
+});
+sidebarBackdrop.addEventListener('click', closeSidebar);
+sidebarBackdrop.setAttribute('aria-label', t('workbench.close'));
+
+document.getElementById('open-settings').addEventListener('click', () => settingsPanel.showModal());
+document.getElementById('onboarding-settings').addEventListener('click', () => settingsPanel.showModal());
+document.getElementById('close-settings').addEventListener('click', () => settingsPanel.close());
+settingsPanel.addEventListener('close', () => { cfgApiKey.value = ''; });
+
+pickFolder.addEventListener('click', async () => {
+  if (!desktop || activeController) return;
+  try {
+    const folder = await desktop.pickRepoFolder();
+    if (!folder) return;
+    resetConversation();
+    repoInput.value = folder;
+    refInput.value = '';
+    questionInput.focus();
+  } catch {
+    showError({ code: 'FOLDER_PICK_FAILED', message: t('workbench.folderFailed') });
+  }
+});
+
+if (desktop) document.addEventListener('click', (event) => {
+  const link = event.target.closest?.('a[href]');
+  if (!link) return;
+  event.preventDefault();
+  if (!isSafeLinkUrl(link.href)) return;
+  desktop.openExternal(link.href).then((opened) => {
+    if (!opened) setStatus(t('workbench.externalFailed'));
+  }).catch(() => setStatus(t('workbench.externalFailed')));
+});
+
+async function initDesktop() {
+  if (!desktop) return;
+  document.body.classList.add('desktop');
+  document.body.classList.toggle('macos', desktop.platform === 'darwin');
+  pickFolder.hidden = false;
+  try {
+    const info = await desktop.appInfo();
+    document.getElementById('git-warning').hidden = info.git;
+  } catch {
+    setStatus(t('workbench.desktopInfoFailed'));
+  }
+}
+
 // ---------- 启动 ----------
 
 /** 把带 data-i18n 的静态元素替换成字典里的文案（占位符单独处理）。 */
@@ -1031,12 +1070,12 @@ function applyStaticI18n() {
   repoInput.placeholder = t('form.repoPlaceholder');
   refInput.placeholder = t('form.refPlaceholder');
   questionInput.placeholder = t('form.questionPlaceholder');
-  followUpInput.placeholder = t('followUp.placeholder');
+  document.title = t('page.title');
 }
 
 applyStaticI18n();
 void tGroup('progress.toolStart');
 renderTurns();
 renderExampleQuestions();
-void loadConfig();
-void loadQuickRepos();
+await Promise.all([loadConfig(), loadQuickRepos(), loadHistory(), initDesktop()]);
+document.documentElement.dataset.appReady = 'true';

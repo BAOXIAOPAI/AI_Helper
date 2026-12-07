@@ -20,7 +20,7 @@ import { spawn } from 'node:child_process';
 export const KEYCHAIN_SERVICE = 'ai-helper-qa';
 export const KEYCHAIN_ACCOUNT = 'model-config';
 
-export const STORAGE_MODES = ['env', 'keychain', 'memory'];
+export const STORAGE_MODES = ['env', 'keychain', 'safeStorage', 'memory'];
 
 /** 常见 OpenAI 兼容端点预设，供界面快捷填入。 */
 export const API_BASE_PRESETS = [
@@ -258,6 +258,7 @@ export function createConfigStore({
 } = {}) {
   const configFile = filePath ?? path.join(cwd, '.local', 'config.json');
   const adapter = keychain ?? createKeychainAdapter();
+  const persistentMode = adapter.storageMode ?? 'keychain';
   // 钥匙串不可用时的会话内覆盖；进程退出即消失。
   let memoryOverride = null;
   // 启动时从磁盘/钥匙串读到的覆盖；save/clear 后同步更新。
@@ -283,7 +284,7 @@ export function createConfigStore({
     if (stored) {
       if (typeof stored.apiKey === 'string' && stored.apiKey) {
         // 历史文件里若混进了明文密钥：绝不使用，也不回显，并提示用户重设。
-        notes.push('发现 .local/config.json 里存有明文 apiKey，已忽略；请在界面重新保存以改用钥匙串。');
+        notes.push('发现 .local/config.json 里存有明文 apiKey，已忽略；请在界面重新保存。');
       }
       try {
         apiKey = await adapter.get();
@@ -298,7 +299,7 @@ export function createConfigStore({
         apiBase: typeof stored.apiBase === 'string' ? stored.apiBase : null,
         model: typeof stored.model === 'string' ? stored.model : null,
         apiKey,
-        storageMode: keychainFailed ? 'memory' : 'keychain',
+        storageMode: keychainFailed ? 'memory' : persistentMode,
       };
     }
     return diskOverride;
@@ -337,7 +338,7 @@ export function createConfigStore({
       model: config.model ?? null,
       hasApiKey: Boolean(config.apiKey),
       maskedApiKey: maskApiKey(config.apiKey),
-      // env：完全用环境变量；keychain：界面配置已落盘（密钥在钥匙串）；memory：仅当前进程内存。
+      // env：完全用环境变量；keychain / safeStorage：界面配置已落盘（密钥在钥匙串或系统安全存储）；memory：仅当前进程内存。
       storageMode: config.storageMode,
       hasOverride: Boolean(override),
       keychainAvailable: adapter.available,
@@ -378,10 +379,12 @@ export function createConfigStore({
         };
         await fsp.writeFile(configFile, `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600 });
         memoryOverride = null;
-        diskOverride = { ...next, storageMode: 'keychain' };
+        diskOverride = { ...next, storageMode: persistentMode };
         return {
-          storageMode: 'keychain',
-          notes: ['API Key 已存入本机钥匙串；apiBase 与 model 存入 .local/config.json（不含密钥）。'],
+          storageMode: persistentMode,
+          notes: [persistentMode === 'safeStorage'
+            ? 'API Key 已通过系统安全存储加密，保存在应用数据目录；配置文件不含密钥。'
+            : 'API Key 已存入本机钥匙串；apiBase 与 model 存入 .local/config.json（不含密钥）。'],
         };
       } catch (err) {
         resultNotes.push(`本机钥匙串不可用（${err.message}）。`);

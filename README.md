@@ -65,9 +65,11 @@ npm run check:qa      # src/ 语法检查
 
 `npm run qa:web` 启动后打开 `http://127.0.0.1:4610`。
 
-- **模型与密钥设置**（可折叠面板）：没有 `.env` 也能用。提供 Xiaomi MiMo / OpenAI / DeepSeek / 自定义快捷填入，以及 `API Base`、`API Key`（密码框，不回显旧密钥）、`Model`。
+界面是**双栏工作台**：左栏放「+ 新建提问」、本机缓存仓库、历史记录与模型设置入口；右栏是仓库条、对话与结果区、底部提问栏。浏览器与桌面客户端共用同一份 `src/web/`。
+
+- **模型与密钥设置**（左栏底部入口，点击弹出对话框）：没有 `.env` 也能用。提供 Xiaomi MiMo / OpenAI / DeepSeek / 自定义快捷填入，以及 `API Base`、`API Key`（密码框，不回显旧密钥）、`Model`。
   - 生效优先级：环境变量（含已加载的 `.env`）是基准，界面保存的配置覆盖当前运行时；「重置为环境默认」清除覆盖。
-  - 密钥存放：macOS 上存系统钥匙串（`security add/find/delete-generic-password`），`apiBase` 与 `model` 存 `.local/config.json`（已 gitignore，不含密钥）。非 macOS 或钥匙串调用失败时，**只保留在当前服务进程内存，不落盘**，并在返回里明确说明。
+  - 密钥存放：浏览器版在 macOS 上存系统钥匙串（`security add/find/delete-generic-password`）；桌面版优先用 Electron `safeStorage` 加密后写入应用数据目录。`apiBase` 与 `model` 存 `.local/config.json`（已 gitignore，不含密钥）。两者都不可用时，**只保留在当前服务进程内存，不落盘**，并在返回里明确说明。
   - 任何情况下都不写 `.env`、不写浏览器 `localStorage`；`GET /api/config` 只返回 `hasApiKey` 与掩码（如 `sk-***mgg4`）。
 - **实时进度**：`POST /api/ask/stream`（SSE）推送 `progress` / `result` / `error` 事件，界面显示阶段进度条与滚动的检索动态（「正在定位仓库… → 第 3/20 轮：搜索 `chat-completions` → 读取 `openai.js`」）。**停止回答**按钮会断开连接，服务端据此用 `AbortController` 中止正在进行的检索，不会后台继续烧 token。
 - 原有 `POST /api/ask`（一次性 JSON 返回）保持不变。
@@ -75,13 +77,33 @@ npm run check:qa      # src/ 语法检查
 
 ### 新手向功能（Wave 2）
 
-- **快捷仓库与示例问题**：页面加载时调用 `GET /api/repos`，在仓库输入框下方列出本机 `.local/repos/` 下已缓存的仓库与 `.local/lab/SillyTavern`（若存在），点一下同时填入 `repo` 与 `ref`；另附 3 条新手示例问题按钮。快捷项只列 `.local/` 内的目录，符号链接指向外部的会被跳过；给出的 `ref` 一定是能在该仓库解析到当前提交的值，解析不到时留空查默认分支。
-- **多轮追问**：拿到一轮回答后，结果区下方出现「继续追问」。追问会带上最近 6 轮的问答（`POST /api/ask` 与 `/api/ask/stream` 的可选 `history` 字段，每项 `{ question, answer }`）。历史在服务端严格校验（必须为数组、最多 6 项、每项只含两个字符串且有长度上限，非法即 400），拼进模型消息前对 `question` 与 `answer` 都做密钥脱敏。「开始新话题」清空上下文。
+- **快捷仓库与示例问题**：页面加载时调用 `GET /api/repos`，左栏列出本机 `.local/repos/` 下已缓存的仓库与 `.local/lab/SillyTavern`（若存在），点一下同时填入 `repo` 与 `ref`；空状态另附 3 条新手示例问题按钮。快捷项只列 `.local/` 内的目录，符号链接指向外部的会被跳过；给出的 `ref` 一定是能在该仓库解析到当前提交的值，解析不到时留空查默认分支。
+- **多轮追问**：拿到一轮回答后，底部输入栏自动切到「发送追问」。追问会带上最近 6 轮的问答（`POST /api/ask` 与 `/api/ask/stream` 的可选 `history` 字段，每项 `{ question, answer }`）。历史在服务端严格校验（必须为数组、最多 6 项、每项只含两个字符串且有长度上限，非法即 400），拼进模型消息前对 `question` 与 `answer` 都做密钥脱敏。追问沿用本轮仓库、版本与检索范围，改了仓库会提示先「新建提问」。
 - **自动脱敏粘贴**：`src/web/redact.js` 在浏览器里就地识别 `sk-…`、`ghp_…` / `github_pat_…`、`Bearer …`、`Authorization: …`、`api_key=` / `token=` 等 key=value 形式、AWS / Google / JWT / 常见服务令牌以及长随机串，替换为 `[已脱敏]` 并提示命中处数与类别。粘贴时自动执行，也可点「脱敏检查」。**脱敏后的文本才是发给本机服务的内容**；提交哈希、UUID、版本号、路径与 `your-api-key-here` 这类占位值不会被误伤。启发式规则，不保证覆盖所有密钥形式。
 - **安全 Markdown 渲染**：`src/web/markdown.js` 只用 `createElement` / `textContent` 渲染标题、列表、段落、加粗、行内代码、围栏代码块（带「复制」按钮）与链接，**不使用 `innerHTML`**；链接只放行 `http://` 与 `https://`，`javascript:` / `data:` 等一律降级为纯文本。
-- **历史记录只读回看**：「历史记录」折叠区调用 `GET /api/runs`（最多 30 条，按时间倒序，跳过损坏文件）列出本机 `.local/qa-runs/` 里的归档；点一条用 `GET /api/runs/:id` 完整回看当时的三段式回答、引用链接与工具轨迹。回看是只读的，不重新调用模型、不修改归档文件。归档 ID 只接受单个 `.json` 文件名，任何路径穿越写法都返 400。
+- **历史记录只读回看**：左栏「历史记录」调用 `GET /api/runs`（最多 30 条，按时间倒序，跳过损坏文件）列出本机 `.local/qa-runs/` 里的归档；点一条用 `GET /api/runs/:id` 在右侧完整回看当时的问题、三段式回答、引用徽章与工具轨迹。回看是只读的，不重新调用模型、不修改归档文件。归档 ID 只接受单个 `.json` 文件名，任何路径穿越写法都返 400。提问时勾选「保存到历史」才会归档。
+- **新手零门槛引导**：未配置模型或密钥时，空状态显示两步上手卡片；桌面端检测到本机没有 `git` 时，说明仍可查本地目录、克隆 GitHub 链接需先安装 git。
 
-> **验证范围如实说明**：以上功能已通过单元测试（`test/web-utils.test.mjs`、`test/qa.test.mjs`、`test/server.test.mjs`）与本地 HTTP 冒烟，并在无头 Chromium 里做过一次端到端点击验证（快捷仓库填入、粘贴脱敏、渲染不执行注入脚本、追问带 `history`、历史回看）。**尚未做真人手工点击验收**；真实远程模型下的多轮追问效果、复制按钮在各家浏览器里的表现、深色模式与窄屏布局都**未验证**。
+> **验证范围如实说明**：以上功能已通过单元测试（`test/web-utils.test.mjs`、`test/qa.test.mjs`、`test/server.test.mjs`）与本地 HTTP 冒烟，并在真实浏览器里做过端到端点击验证（快捷仓库填入、粘贴与手动脱敏、历史回看、设置对话框、多轮追问带 `history`、改仓库被拦、停止回答、新建提问重置、1280 与 560 宽布局）。这些点击验证用的是本地桩模型，**没有调用真实远程模型**；**尚未做真人手工验收**；深色模式、复制按钮在各家浏览器里的表现都**未验证**。
+
+## 桌面客户端（Electron 壳，验证阶段）
+
+`desktop/` 是独立的 Electron 壳：主进程直接 `import` `src/server.mjs`，在随机空闲回环端口（`port: 0`，`127.0.0.1`）拉起只读服务，再把 `src/web/` 装进原生窗口。没有 Node sidecar，不占用 4173/4610。
+
+```sh
+cd desktop && npm install     # 只在这里装 electron 与 electron-builder；根目录 package.json 与 src/ 保持零第三方运行时依赖
+npm run desktop:dev          # 等价于 cd desktop && npm run dev
+npm run desktop:pack         # 产出未签名的本地 .app（desktop/dist/，已 gitignore）
+AI_HELPER_DESKTOP_SMOKE=1 npm run desktop:dev   # 自动启动冒烟：加载完成、校验桥与 /api/health 后自行退出
+```
+
+- **依赖与许可**：实际安装 `electron@45.6.1`（MIT）、`electron-builder@26.18.0`（MIT），均只在 `desktop/package.json` 的 devDependencies 里。`npm audit` 对 `electron-builder` 的传递依赖报告 11 moderate / 1 high（`tar`、`minimatch`、`glob` 等，均为开发期打包工具，不进入产物）。npm 给出的修复方向是回退到 `electron-builder@25.1.0`，属于主版本降级，**未采用**。
+- **窗口安全**：`contextIsolation: true`、`nodeIntegration: false`、`sandbox: true`、`webSecurity: true`；权限请求一律拒绝，禁止 `<webview>`。`preload.cjs` 只暴露 `isDesktop`、`platform`、`pickRepoFolder`、`openExternal`、`appInfo`。页面另带 `Content-Security-Policy`，脚本与样式只来自自身。
+- **导航与外链**：只允许 `http://127.0.0.1:<随机端口>` 的内部导航；`http:`/`https:` 外链统一经协议白名单后交给 `shell.openExternal`；`file:` / `javascript:` / `data:` 一律拦截。IPC 只接受来自该窗口主框架的调用。
+- **密钥**：桌面端优先用 Electron `safeStorage` 把 BYOK 密钥加密后写入应用数据目录；不可用时回退到 `src/config-store.mjs` 的钥匙串/内存机制，不落明文。开发态（`npm run desktop:dev`）按需加载项目根目录 `.env`，仓库缓存与历史读项目根目录；打包后的 `.app` 没有仓库检出，这些数据改放应用数据目录。打包产物不含 `.env`、`.local/`、`experiments/`、`test/`、`docs/`。
+- **界面差异**：桌面端顶部留出拖拽区，并显示「选择本地文件夹」按钮（`window.aiHelperDesktop.pickRepoFolder()`）；普通浏览器里没有 `window.aiHelperDesktop`，按钮隐藏，外链走 `target="_blank"`。
+
+> **验证范围如实说明**：已完成单元测试（`test/desktop.test.mjs`）与两类真实启动冒烟——开发态 `AI_HELPER_DESKTOP_SMOKE=1 npm run desktop:dev`，以及打包产物 `AI Helper.app` 直接启动；两者都核对了页面渲染完成、桥方法恰为 5 个、`/api/health` 返回 200、渲染进程 `sandboxed: true`、无 console 错误、服务端优雅关闭。`desktop:pack` 已产出本地 `.app`，产物 asar 内只有 `package.json`、`desktop/` 三个文件与 `src/` 运行所需文件，不含 `.env`、`.local/`、`experiments/`、`test/`、`docs/`。**产物未签名、未做苹果公证**，只用于验证打包链路，不能分发给其他机器。**尚未在真实新手手里试用**；macOS 以外平台的窗口、拖拽区与 `safeStorage` 行为未验证。
 
 ## 接入 stdio MCP Server（Cherry Studio / Jan）
 

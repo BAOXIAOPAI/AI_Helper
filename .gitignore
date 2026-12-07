@@ -1,5 +1,7 @@
 .local/
 node_modules/
+desktop/node_modules/
+desktop/dist/
 .env
 .env.*
 !.env.example
