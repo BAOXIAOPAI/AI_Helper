@@ -13,6 +13,40 @@ import { createSafeStorageAdapter, isAllowedExternalUrl, isAllowedNavigationUrl 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.dirname(here);
 const smoke = process.env.AI_HELPER_DESKTOP_SMOKE === '1';
+// E2E 只在未打包开发态显式启用；缺少合法临时目录时直接失败，绝不退回日常数据。
+const e2e = !app.isPackaged && process.env.AI_HELPER_DESKTOP_E2E === '1';
+let e2eCwd = null;
+if (e2e) {
+  const root = await fsp.realpath(process.env.AI_HELPER_DESKTOP_E2E_DIR ?? '');
+  const temporary = await fsp.realpath(os.tmpdir());
+  if (path.dirname(root) !== temporary || !path.basename(root).startsWith('ai-helper-e2e-')) {
+    throw new Error('E2E requires its own mkdtemp directory');
+  }
+  e2eCwd = path.join(root, 'workspace');
+  const userData = path.join(root, 'user-data');
+  await fsp.mkdir(e2eCwd, { recursive: true });
+  await fsp.mkdir(userData, { recursive: true });
+  process.chdir(e2eCwd);
+  app.setPath('userData', userData);
+  app.setPath('sessionData', userData);
+  app.setPath('crashDumps', path.join(root, 'crashes'));
+  app.setAppLogsPath(path.join(root, 'logs'));
+  // Chromium 的测试钥匙串，不读写 macOS 上 Electron 的真实 Safe Storage 条目。
+  app.commandLine.appendSwitch('use-mock-keychain');
+  app.commandLine.appendSwitch('disable-background-networking');
+  app.commandLine.appendSwitch('host-resolver-rules', 'MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost');
+  const modelOrigin = new URL(process.env.AI_HELPER_E2E_MODEL_ORIGIN);
+  if (modelOrigin.protocol !== 'http:' || modelOrigin.hostname !== '127.0.0.1' || !modelOrigin.port) {
+    throw new Error('E2E model must be a local loopback mock');
+  }
+  const nativeFetch = globalThis.fetch;
+  globalThis.fetch = (input, options) => {
+    if (new URL(typeof input === 'string' || input instanceof URL ? input : input.url).origin !== modelOrigin.origin) {
+      throw new Error('E2E blocked a non-mock model request');
+    }
+    return nativeFetch(input, { ...options, redirect: 'error' });
+  };
+}
 const exec = promisify(execFile);
 let embedded = null;
 let window = null;
@@ -102,16 +136,19 @@ function installIpc(info) {
 
 async function launch() {
   await app.whenReady();
-  const development = !app.isPackaged && !smoke;
+  const development = !app.isPackaged && !smoke && !e2e;
   // Packaged builds have no repo checkout: repos, archives and settings live in userData.
-  const cwd = development ? repoRoot : app.getPath('userData');
+  const cwd = e2eCwd ?? (development ? repoRoot : app.getPath('userData'));
   if (development) loadDotEnv(path.join(repoRoot, '.env'));
   const adapter = smoke
     ? createKeychainAdapter({ forceAvailable: false })
-    : createSafeStorageAdapter({ safeStorage, directory: app.getPath('userData') });
+    : createSafeStorageAdapter({
+      safeStorage, directory: app.getPath('userData'),
+      ...(e2e ? { fallback: createKeychainAdapter({ forceAvailable: false }) } : {}),
+    });
   const configStore = createConfigStore({
     cwd,
-    env: smoke ? {} : process.env,
+    env: smoke || e2e ? {} : process.env,
     keychain: adapter,
     readEnvConfig: readConfig,
   });
@@ -149,6 +186,19 @@ async function launch() {
   window.webContents.on('will-navigate', guardNavigation);
   window.webContents.on('will-redirect', guardNavigation);
   const consoleErrors = [];
+  // E2E 专用（仅开发态开关）：在首屏加载前挂好渲染进程错误监听。
+  // Playwright 指定 executablePath 时不加载其 loader，窗口一创建首屏就开始执行，
+  // 测试侧监听器可能装晚；这里记录到的 console.error 与未捕获异常才是完整首屏记录。
+  // 只在主进程存在，不暴露给 preload / renderer，生产与打包态不走此分支。
+  if (e2e) {
+    const record = (kind, message) => consoleErrors.push(`${kind}: ${message}`);
+    window.webContents.on('console-message', (details) => {
+      if (details.level === 'error') record('console', details.message);
+    });
+    window.webContents.on('preload-error', (_event, _preloadPath, error) => record('preload-error', error.message));
+    window.webContents.on('render-process-gone', () => record('render-process-gone', 'renderer exited'));
+    globalThis.__aiHelperE2eRendererErrors = consoleErrors;
+  }
   if (smoke) {
     smokeTimer = setTimeout(() => {
       process.exitCode = 1;
@@ -196,8 +246,8 @@ async function launch() {
   }
 }
 
-launch().catch(() => {
+launch().catch((error) => {
   process.exitCode = 1;
-  process.stderr.write('Desktop startup failed\n');
+  process.stderr.write(`Desktop startup failed${e2e ? `: ${error.message}` : ''}\n`);
   void shutdown();
 });

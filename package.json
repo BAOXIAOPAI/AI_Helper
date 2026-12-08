@@ -17,6 +17,8 @@
     "qa:web": "node src/server.mjs",
     "qa:mcp": "node src/mcp.mjs",
     "test:qa": "node --test test/*.test.mjs",
+    "test:e2e": "node --test test/e2e/*.test.mjs",
+    "check:e2e": "node --check test/e2e/helpers.mjs && node --check test/e2e/web.e2e.test.mjs && node --check test/e2e/desktop.e2e.test.mjs",
     "test:h05": "node --test test/h05.test.mjs"
   },
   "devDependencies": {

@@ -55,8 +55,10 @@ npm run qa:ask -- --repo .local/lab/SillyTavern --mode docs-only --save --questi
 npm run qa:web        # 默认 http://127.0.0.1:4610，可用 PORT 覆盖
 npm run qa:mcp        # 启动 stdio MCP Server（供 Cherry Studio / Jan 等宿主接入）
 
-npm run test:qa       # 本地测试，不调用外部模型
-npm run check:qa      # src/ 语法检查
+npm run test:qa       # 秒级 Node 测试，不启动浏览器 / Electron，不调用外部模型
+npm run test:e2e      # 独立的真实 Chromium + Electron E2E，仅调用本地 mock 模型
+npm run check:qa      # src/ 与 desktop/ 语法检查
+npm run check:e2e     # test/e2e/ 测试与共用夹具语法检查
 ```
 
 引用链接按固定提交拼装（`blob/<commit>/<path>#L<起>-L<止>`）；回答里核实不了的路径或行号不会生成链接，并单独列出。`--save` 把问答与引用归档到 `.local/qa-runs/`，便于人工沿引用核对。
@@ -104,6 +106,23 @@ AI_HELPER_DESKTOP_SMOKE=1 npm run desktop:dev   # 自动启动冒烟：加载完
 - **界面差异**：桌面端顶部留出拖拽区，并显示「选择本地文件夹」按钮（`window.aiHelperDesktop.pickRepoFolder()`）；普通浏览器里没有 `window.aiHelperDesktop`，按钮隐藏，外链走 `target="_blank"`。
 
 > **验证范围如实说明**：已完成单元测试（`test/desktop.test.mjs`）与两类真实启动冒烟——开发态 `AI_HELPER_DESKTOP_SMOKE=1 npm run desktop:dev`，以及打包产物 `AI Helper.app` 直接启动；两者都核对了页面渲染完成、桥方法恰为 5 个、`/api/health` 返回 200、渲染进程 `sandboxed: true`、无 console 错误、服务端优雅关闭。`desktop:pack` 已产出本地 `.app`，产物 asar 内只有 `package.json`、`desktop/` 三个文件与 `src/` 运行所需文件，不含 `.env`、`.local/`、`experiments/`、`test/`、`docs/`。**产物未签名、未做苹果公证**，只用于验证打包链路，不能分发给其他机器。**尚未在真实新手手里试用**；macOS 以外平台的窗口、拖拽区与 `safeStorage` 行为未验证。
+
+## 自动化 Web / Electron E2E（本地、零外部模型费用）
+
+```sh
+npm run test:e2e      # node --test test/e2e/*.test.mjs；不会混入 test:qa
+npm run check:e2e    # 含共用 helpers.mjs 的语法检查
+```
+
+复用根目录已有的 `playwright@1.62.1`、`desktop/` 已安装的 Electron 和 Node 内置 `node:test`，**没有新增依赖**。运行前需要本机已有 Chromium 可执行文件与 `desktop/node_modules/electron`；测试不会安装依赖或下载浏览器。Chromium 优先选择 Playwright 对应 revision，缺失时尝试同一缓存中的已有 revision（兼容性由实际运行检验），也可用 `AI_HELPER_E2E_CHROMIUM_EXECUTABLE=/绝对路径/浏览器` 指定。桌面测试会打开真实 Electron 窗口，需要可用的图形会话。异常退出时测试会在超时后强制回收本次启动的 Electron 进程树并使测试失败；`git`、`ps` 与 macOS 的 `/usr/libexec/PlistBuddy` 只用于夹具、进程核对与读取 bundle 的可执行文件名。
+
+- **Web**（`test/e2e/web.e2e.test.mjs`）：真实 `startServer` + Chromium，验证浏览器/桌面桥隔离、快捷仓库填入、BYOK 保存/刷新/重置、真实 SSE 进度与工具动态、三段式安全 Markdown、XSS 文本不执行、固定提交引用徽章、自动粘贴脱敏、多轮 `history`、`CONTEXT_CHANGED` 拦截、停止回答及只读历史回看（归档内容与修改时间不变，不再调用模型）。
+- **桌面**（`test/e2e/desktop.e2e.test.mjs`）：Playwright `_electron.launch` 启动真实主进程与窗口，核对沙箱/Node 隔离及桥白名单、文件夹 IPC、BYOK 加密文件、**关闭进程后针对同一临时工作区与 userData 重启恢复**，复用 Web 核心问答/脱敏/XSS 断言；引用链接只记录主进程外链调用，窗口不离开内置回环源；停止及关闭窗口均验证在途模型连接中止、服务端口关闭和主/渲染进程退出。首屏的 console 错误、未捕获异常、preload 错误与渲染进程崩溃由主进程在 `loadURL` 前挂监听记录，测试侧页面监听覆盖其后的交互，两份都要为空。
+- **隔离**：每项测试新建临时 cwd、HOME、git 夹具仓库与浏览器/Electron 数据目录，清理时先关进程和 HTTP 服务再删临时文件。只向随机 `127.0.0.1` 端口的 mock OpenAI HTTP 服务发送合成请求，断言请求正文没有测试明文密钥；BYOK 虚构密钥仅用于回环鉴权头。拒绝非白名单模型请求，浏览器阻断非内置源请求，git 禁止远程协议。不读写真实 `.env`、`.local/config.json`、历史记录或系统钥匙串条目。桌面首屏期间的联网由主进程注入的 DNS 规则（`MAP * ~NOTFOUND`）与页面 CSP（`connect-src 'self'`）拒绝；Playwright 路由拦截在首屏就绪后启用，之后任何非内置源的请求都会被记录并让测试失败。
+- **测试替身的边界**：Web 注入进程内保险箱；桌面显式开发态 `AI_HELPER_DESKTOP_E2E=1` 只接受 `mkdtemp` 专用临时根目录，禁用 `.env` 与钥匙串回退，启用 Chromium **mock keychain**，仍调用真实 Electron `safeStorage` 加解密与磁盘存储；不可用则断言内存模式和不落明文。文件选择和外链由 Playwright 在主进程替换并记录，**不弹系统文件框、不打开默认浏览器、不操作系统剪贴板**。preload 桥与生产 IPC/协议/导航校验没有放宽；打包态不启用 E2E 入口。
+- **冒烟联动**：同一命令还执行现有开发态启动冒烟；若存在 `desktop/dist/mac-arm64/AI Helper.app`，追加打包态冒烟，否则明确跳过该项，不自动打包。本次因增加主进程隔离入口，使用 `CSC_IDENTITY_AUTO_DISCOVERY=false npm --prefix desktop run pack -- --config.electronDist=node_modules/electron/dist` 复用已安装 Electron 重新打包，并使用新产物验证。
+
+> **验证范围如实说明**：上述自动化使用本机 Chromium 与 macOS Electron、本地桩模型和合成源码，**不代表真实远程模型质量，也未用真实远程模型跑桌面交互**。mock keychain 下的 `safeStorage` 重启恢复不等于真实 macOS 钥匙串、硬件安全存储或权限弹窗验收。**未测 Windows/Linux、未做真人新手试用**；`.app` 仍**未签名、未做苹果公证**。自动粘贴测试在页面内派发带 `clipboardData` 的 paste 并模拟默认插入，不读取系统剪贴板；复制按钮只检查存在，跨浏览器剪贴板行为与深色模式仍未验证。
 
 ## 接入 stdio MCP Server（Cherry Studio / Jan）
 
